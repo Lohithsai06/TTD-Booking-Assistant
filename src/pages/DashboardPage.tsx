@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Loader2,
   ExternalLink,
+  ClipboardCheck,
 } from 'lucide-react';
 import { ActiveTab } from '@/components/layout/Navigation';
 
@@ -27,6 +28,8 @@ interface DashboardPageProps {
   onCheckPageStatus?: () => void;
   isFilling?: boolean;
   onFillSelected?: () => void;
+  onOpenPasteAssistant?: () => void;
+  isOpeningPasteAssistant?: boolean;
   services: TTDService[];
   releaseRules: ReleaseRule[];
   onNavigate: (tab: ActiveTab) => void;
@@ -43,6 +46,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onCheckPageStatus,
   isFilling = false,
   onFillSelected,
+  onOpenPasteAssistant,
+  isOpeningPasteAssistant = false,
   services,
   releaseRules,
   onNavigate,
@@ -266,9 +271,33 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           )}
         </div>
 
+        {/* Primary Open Paste Assistant Button */}
+        {onOpenPasteAssistant && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenPasteAssistant();
+            }}
+            disabled={isOpeningPasteAssistant}
+            className="w-full py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-2 shadow-xs bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer active:scale-[0.99] disabled:opacity-50"
+          >
+            {isOpeningPasteAssistant ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+            ) : (
+              <ClipboardCheck className="w-3.5 h-3.5 text-emerald-200" />
+            )}
+            <span>Open Paste Assistant (Floating Overlay)</span>
+          </button>
+        )}
+
         {/* Primary Autofill Action Button */}
         <button
-          onClick={canAutofill ? onFillSelected : undefined}
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            if (canAutofill) onFillSelected?.();
+          }}
           disabled={!canAutofill}
           className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-2 shadow-xs ${
             canAutofill
@@ -288,15 +317,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div className="flex items-center justify-between text-[11px] pt-1">
           {selectedCount > 0 ? (
             <button
-              onClick={() => onNavigate('autofill')}
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('autofill');
+              }}
               className="text-amber-700 hover:text-amber-900 font-medium flex items-center space-x-1"
             >
-              <span>Review order in Autofill Tab</span>
+              <span>Review order / Assisted Fill</span>
               <ArrowRight className="w-2.5 h-2.5" />
             </button>
           ) : (
             <button
-              onClick={() => onNavigate('pilgrims')}
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('pilgrims');
+              }}
               className="text-amber-700 hover:text-amber-900 font-medium flex items-center space-x-1"
             >
               <span>Select devotees for booking</span>
@@ -305,7 +342,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           )}
 
           <button
-            onClick={onOpenAddPilgrim}
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenAddPilgrim();
+            }}
             className="text-slate-500 hover:text-slate-800 font-medium flex items-center space-x-1"
           >
             <UserPlus className="w-3 h-3" />

@@ -10,29 +10,47 @@
  * - Guardrail: Ported from proven legacy reference implementation.
  */
 
-import { autofillEngine } from '@/services/autofillEngine';
+import {
+  autofillEngine,
+  executeAutofillWithRetry,
+  injectFrameworkValue,
+  injectDropdownValue,
+} from '@/services/autofillEngine';
 import { TTD_ACTIONS, TTDFormStatusResponse, FillPilgrimsResponse } from '@/types';
+import { quickCopyPanel } from './quickCopyPanel';
 
 (() => {
   // Prevent duplicate listener registration if re-injected
-  const w = window as unknown as { __TTD_BOOKING_ASSISTANT_ACTIVE__?: boolean };
+  const w = window as unknown as {
+    __TTD_BOOKING_ASSISTANT_ACTIVE__?: boolean;
+    executeAutofillWithRetry?: typeof executeAutofillWithRetry;
+    injectFrameworkValue?: typeof injectFrameworkValue;
+    injectDropdownValue?: typeof injectDropdownValue;
+  };
   if (w.__TTD_BOOKING_ASSISTANT_ACTIVE__) {
     console.log('[TTD Assistant] Content script already active on this tab.');
     return;
   }
   w.__TTD_BOOKING_ASSISTANT_ACTIVE__ = true;
+  w.executeAutofillWithRetry = executeAutofillWithRetry;
+  w.injectFrameworkValue = injectFrameworkValue;
+  w.injectDropdownValue = injectDropdownValue;
 
   console.log('[TTD Assistant] Content script active on:', window.location.href);
 
-  // Dynamic MutationObserver to monitor Angular / SPA state updates
+  // Dynamic MutationObserver to monitor Angular / SPA state updates (debounced)
   let lastDetectedRows = 0;
+  let mutationDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   if (typeof MutationObserver !== 'undefined' && document.body) {
     const observer = new MutationObserver(() => {
-      const status = autofillEngine.getPageStatus(window.location.href);
-      if (status.availableRows !== lastDetectedRows) {
-        lastDetectedRows = status.availableRows;
-        console.log('[TTD Assistant] Detected form update, available slots:', lastDetectedRows);
-      }
+      if (mutationDebounceTimer) clearTimeout(mutationDebounceTimer);
+      mutationDebounceTimer = setTimeout(() => {
+        const status = autofillEngine.getPageStatus(window.location.href);
+        if (status.availableRows !== lastDetectedRows) {
+          lastDetectedRows = status.availableRows;
+          console.log('[TTD Assistant] Detected form update, available slots:', lastDetectedRows);
+        }
+      }, 300);
     });
 
     observer.observe(document.body, { childList: true, subtree: true });
@@ -156,6 +174,76 @@ import { TTD_ACTIONS, TTDFormStatusResponse, FillPilgrimsResponse } from '@/type
       return true; // Keep message channel open for async response
     }
 
+    // 4. FOCUS_TTD_FIELD (User-Assisted Fill focus support)
+    if (
+      request.action === TTD_ACTIONS.FOCUS_TTD_FIELD ||
+      request.action === 'FOCUS_TTD_FIELD'
+    ) {
+      const rowIndex = typeof request.rowIndex === 'number' ? request.rowIndex : 0;
+      const fieldName = String(request.fieldName || '');
+      const focusResult = autofillEngine.focusField(rowIndex, fieldName);
+      sendResponse(typeof focusResult === 'boolean' ? { success: focusResult, field: fieldName, rowIndex } : focusResult);
+      return true;
+    }
+
+    // 5. OPEN_QUICK_COPY / SYNC_QUICK_COPY
+    if (
+      request.action === TTD_ACTIONS.OPEN_QUICK_COPY ||
+      request.action === 'OPEN_QUICK_COPY' ||
+      request.action === TTD_ACTIONS.SYNC_QUICK_COPY ||
+      request.action === 'SYNC_QUICK_COPY'
+    ) {
+      const pilgrims = request.pilgrims || request.profile?.pilgrims || [];
+      const groupName = request.groupName || request.group?.name;
+      const generalDetails = request.generalDetails || request.profile?.generalDetails;
+      quickCopyPanel.mount(pilgrims, groupName, generalDetails);
+      sendResponse({ ok: true, mounted: true, count: pilgrims.length });
+      return true;
+    }
+
+    // 6. TOGGLE_QUICK_COPY
+    if (
+      request.action === TTD_ACTIONS.TOGGLE_QUICK_COPY ||
+      request.action === 'TOGGLE_QUICK_COPY'
+    ) {
+      if (!quickCopyPanel.hasPilgrims() && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.get(['ttd_booking_assistant_data'], (res) => {
+          try {
+            const stored = res?.ttd_booking_assistant_data;
+            if (stored && Array.isArray(stored.pilgrims)) {
+              let selected: any[] = [];
+              if (Array.isArray(stored.selectedPilgrimIds) && stored.selectedPilgrimIds.length > 0) {
+                selected = stored.selectedPilgrimIds
+                  .map((id: string) => stored.pilgrims.find((p: any) => p.id === id))
+                  .filter(Boolean);
+              }
+              if (selected.length === 0) {
+                selected = stored.pilgrims;
+              }
+              if (selected.length > 0) {
+                quickCopyPanel.mount(selected, undefined, stored.generalDetails);
+              } else {
+                quickCopyPanel.toggle();
+              }
+            } else {
+              quickCopyPanel.toggle();
+            }
+          } catch {
+            quickCopyPanel.toggle();
+          }
+          sendResponse({ ok: true });
+        });
+        return true;
+      }
+
+      quickCopyPanel.toggle();
+      sendResponse({ ok: true });
+      return true;
+    }
+
     return false;
   });
+
+  // Manual Paste Assistant must NOT open automatically on page load.
+  // It opens only when the user explicitly clicks "OPEN PASTE ASSISTANT" or uses the toggle shortcut.
 })();

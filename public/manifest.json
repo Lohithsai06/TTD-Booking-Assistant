@@ -21,6 +21,16 @@
     "service_worker": "background.js",
     "type": "module"
   },
+  "commands": {
+    "toggle-paste-assistant": {
+      "suggested_key": {
+        "default": "Alt+Shift+P",
+        "windows": "Alt+Shift+P",
+        "mac": "Alt+Shift+P"
+      },
+      "description": "Open or toggle TTD Paste Assistant Overlay"
+    }
+  },
   "content_scripts": [
     {
       "matches": [

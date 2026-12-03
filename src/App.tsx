@@ -13,7 +13,8 @@ import {
   BookingHistoryEntry,
   BookingHistoryFormData,
 } from '@/types';
-import { getTTDActivePageStatus, executeTTDAutofill } from '@/services/ttdClient';
+import { getTTDActivePageStatus, executeTTDAutofill, openQuickCopyOnTTD } from '@/services/ttdClient';
+import { ensureContentScript } from '@/services/ensureContentScript';
 import { Header } from '@/components/layout/Header';
 import { Navigation, ActiveTab } from '@/components/layout/Navigation';
 import { DashboardPage } from '@/pages/DashboardPage';
@@ -69,6 +70,7 @@ export const App: React.FC = () => {
     groupId: string;
     result: AutofillResult;
   } | null>(null);
+  const [isOpeningPasteAssistant, setIsOpeningPasteAssistant] = useState(false);
 
   // Toast state
   const [toastMessage, setToastMessage] = useState<{
@@ -414,6 +416,75 @@ export const App: React.FC = () => {
     }
   };
 
+  /**
+   * Primary Paste Assistant Launcher for Dashboard
+   */
+  const handleOpenPasteAssistant = async () => {
+    if (isOpeningPasteAssistant) return;
+    setIsOpeningPasteAssistant(true);
+    try {
+      if (typeof chrome === 'undefined' || !chrome.tabs) {
+        showToast('Dev mode: Chrome tabs unavailable.', 'error');
+        return;
+      }
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!activeTab || !activeTab.id || !activeTab.url) {
+        showToast('Please open official TTD booking portal (ttdevasthanams.ap.gov.in) to use Paste Assistant.', 'error');
+        return;
+      }
+
+      const isTTD =
+        activeTab.url.includes('tirupatibalaji.ap.gov.in') ||
+        activeTab.url.includes('ttdevasthanams.ap.gov.in');
+
+      if (!isTTD) {
+        showToast('Please open official TTD booking portal (ttdevasthanams.ap.gov.in) to use Paste Assistant.', 'error');
+        return;
+      }
+
+      const scriptReady = await ensureContentScript(activeTab.id);
+      if (!scriptReady) {
+        showToast('Could not initialize assistant on TTD page. Please refresh the page.', 'error');
+        return;
+      }
+
+      let pilgrimsToMount = selectedPilgrimProfiles;
+      if (pilgrimsToMount.length === 0) {
+        if (pilgrims.length > 0) {
+          pilgrimsToMount = pilgrims;
+        } else {
+          try {
+            pilgrimsToMount = await storageService.getPilgrims();
+          } catch {
+            pilgrimsToMount = [];
+          }
+        }
+      }
+
+      if (pilgrimsToMount.length === 0) {
+        showToast('Please add at least one pilgrim before opening Paste Assistant.', 'error');
+        return;
+      }
+
+      const res = await openQuickCopyOnTTD(
+        pilgrimsToMount,
+        activeSelectedGroup?.name,
+        generalDetails
+      );
+
+      if (res.success) {
+        showToast('✓ Paste Assistant opened on TTD booking page!', 'success');
+      } else {
+        showToast(res.error || 'Failed to open Paste Assistant on TTD page.', 'error');
+      }
+    } catch (err) {
+      console.error('[App] Error opening Paste Assistant:', err);
+      showToast('Error opening Paste Assistant.', 'error');
+    } finally {
+      setIsOpeningPasteAssistant(false);
+    }
+  };
+
   // ==========================================
   // PILGRIM CRUD HANDLERS
   // ==========================================
@@ -585,6 +656,8 @@ export const App: React.FC = () => {
                 onCheckPageStatus={checkActivePage}
                 isFilling={isFilling}
                 onFillSelected={handleFillSelected}
+                onOpenPasteAssistant={handleOpenPasteAssistant}
+                isOpeningPasteAssistant={isOpeningPasteAssistant}
                 services={services}
                 releaseRules={releaseRules}
                 onNavigate={setActiveTab}

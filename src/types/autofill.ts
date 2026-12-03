@@ -8,6 +8,10 @@ export const TTD_ACTIONS = {
   GET_TTD_FORM_STATUS: 'GET_TTD_FORM_STATUS',
   GET_PAGE_STATUS: 'GET_TTD_FORM_STATUS',
   FILL_PILGRIMS: 'FILL_PILGRIMS',
+  FOCUS_TTD_FIELD: 'FOCUS_TTD_FIELD',
+  OPEN_QUICK_COPY: 'OPEN_QUICK_COPY',
+  SYNC_QUICK_COPY: 'SYNC_QUICK_COPY',
+  TOGGLE_QUICK_COPY: 'TOGGLE_QUICK_COPY',
 } as const;
 
 export type TTDActionType = typeof TTD_ACTIONS[keyof typeof TTD_ACTIONS];
@@ -75,11 +79,50 @@ export interface TTDFormStatusResponse {
   };
 }
 
+export type AutofillErrorCode =
+  | 'FIELD_NOT_FOUND'
+  | 'FIELD_NOT_EDITABLE'
+  | 'DROPDOWN_OPTION_NOT_FOUND'
+  | 'INPUT_REJECTED'
+  | 'VALUE_MISMATCH'
+  | 'FIELD_CLEARED_AFTER_UPDATE'
+  | 'VERIFICATION_FAILED';
+
+export interface AutofillTimingBreakdown {
+  formAndRowDetectionMs: number;
+  fieldMappingMs: number;
+  initialTextBatchMs: number;
+  dropdownSelectionMs: number;
+  idNumberAvailabilityMs: number;
+  idNumberBatchMs: number;
+  recoverySetupMs: number;
+  totalMs: number;
+}
+
+export interface AutofillSessionReport {
+  flowId: string;
+  totalFieldsDetected: number;
+  totalFieldsAttempted: number;
+  successfullyFilled: number;
+  failedFields: number;
+  dropdownFailures: number;
+  recoveryAttempts: number;
+  verificationFailures: number;
+  earlyAborted: boolean;
+  durationMs: number;
+  timings?: AutofillTimingBreakdown;
+}
+
 export interface AutofillFieldError {
   row: number;
   pilgrimName: string;
   field: string;
   reason: string;
+  errorCode?: AutofillErrorCode;
+  stage?: number;
+  selectorStrategy?: string;
+  elementMeta?: string;
+  diagnostics?: Record<string, any>;
 }
 
 export interface FillPilgrimsRequest {
@@ -102,6 +145,8 @@ export interface FillPilgrimsResponse {
   ms?: number;
   message?: string;
   reason?: string;
+  earlyAborted?: boolean;
+  sessionReport?: AutofillSessionReport;
 }
 
 // UI representation aliases for seamless React component consumption

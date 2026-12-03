@@ -25,7 +25,13 @@ import {
   Info,
   Check,
   UserCheck,
+  Copy,
+  ClipboardCheck,
+  Focus,
+  ListChecks,
+  ExternalLink,
 } from 'lucide-react';
+import { focusTTDField, openQuickCopyOnTTD } from '@/services/ttdClient';
 
 interface AutofillPageProps {
   selectedPilgrims: Pilgrim[];
@@ -63,6 +69,123 @@ export const AutofillPage: React.FC<AutofillPageProps> = ({
   const [internalIsFilling, setInternalIsFilling] = useState(false);
   const [fillResult, setFillResult] = useState<AutofillResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [activeFillMode, setActiveFillMode] = useState<'auto' | 'assisted'>('auto');
+  const [copiedFields, setCopiedFields] = useState<Record<string, boolean>>({});
+  const [justCopiedKey, setJustCopiedKey] = useState<string | null>(null);
+  const [focusingKey, setFocusingKey] = useState<string | null>(null);
+  const [isOpeningQuickCopy, setIsOpeningQuickCopy] = useState(false);
+  const [quickCopyStatus, setQuickCopyStatus] = useState<string | null>(null);
+
+  const handleOpenQuickCopy = useCallback(async () => {
+    setIsOpeningQuickCopy(true);
+    setQuickCopyStatus(null);
+    setErrorMessage(null);
+    try {
+      let pilgrimsToMount = selectedPilgrims;
+      if (pilgrimsToMount.length === 0) {
+        try {
+          pilgrimsToMount = await storageService.getPilgrims();
+        } catch {
+          pilgrimsToMount = [];
+        }
+      }
+
+      if (pilgrimsToMount.length === 0) {
+        setErrorMessage('Please add at least one pilgrim before opening Paste Assistant.');
+        return;
+      }
+
+      let effectiveGeneralDetails = generalDetailsProp;
+      if (!effectiveGeneralDetails) {
+        try {
+          effectiveGeneralDetails = await storageService.getGeneralDetails();
+        } catch {
+          // ignore error
+        }
+      }
+      const res = await openQuickCopyOnTTD(
+        pilgrimsToMount,
+        selectedGroup?.name,
+        effectiveGeneralDetails
+      );
+      if (res.success) {
+        setQuickCopyStatus('Floating Paste Assistant opened on TTD booking page!');
+        setTimeout(() => setQuickCopyStatus(null), 4500);
+      } else {
+        setErrorMessage(res.error || 'Failed to open Paste Assistant on TTD page.');
+      }
+    } catch (err) {
+      setErrorMessage(String(err));
+    } finally {
+      setIsOpeningQuickCopy(false);
+    }
+  }, [selectedPilgrims, selectedGroup, generalDetailsProp]);
+
+  const handleCopyValue = useCallback(async (key: string, value: string) => {
+    if (value === undefined || value === null || value === '') return false;
+    const cleanText = String(value);
+    let copied = false;
+
+    // Strategy 1: Modern Async Clipboard API
+    if (navigator?.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(cleanText);
+        copied = true;
+      } catch (_) {
+        copied = false;
+      }
+    }
+
+    // Strategy 2: Resilient off-screen textarea fallback
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const textArea = document.createElement('textarea');
+        textArea.value = cleanText;
+        textArea.setAttribute('readonly', '');
+        textArea.style.position = 'fixed';
+        textArea.style.top = '0';
+        textArea.style.left = '0';
+        textArea.style.width = '2em';
+        textArea.style.height = '2em';
+        textArea.style.padding = '0';
+        textArea.style.border = 'none';
+        textArea.style.outline = 'none';
+        textArea.style.boxShadow = 'none';
+        textArea.style.background = 'transparent';
+        textArea.style.opacity = '0.01';
+        textArea.style.zIndex = '-1';
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+        textArea.setSelectionRange(0, cleanText.length);
+        copied = document.execCommand('copy');
+        document.body.removeChild(textArea);
+      } catch (err) {
+        console.warn('Failed to copy to clipboard via fallback:', err);
+      }
+    }
+
+    if (copied) {
+      setCopiedFields((prev) => ({ ...prev, [key]: true }));
+      setJustCopiedKey(key);
+      setTimeout(() => setJustCopiedKey((curr) => (curr === key ? null : curr)), 2000);
+      return true;
+    }
+    return false;
+  }, []);
+
+  const handleFocusField = useCallback(async (key: string, rowIndex: number, fieldName: string) => {
+    setFocusingKey(key);
+    try {
+      await focusTTDField(rowIndex, fieldName);
+    } finally {
+      setTimeout(() => setFocusingKey((curr) => (curr === key ? null : curr)), 1200);
+    }
+  }, []);
+
+  const toggleFieldCompletion = useCallback((key: string) => {
+    setCopiedFields((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
 
   const pageStatus = pageStatusProp !== undefined ? pageStatusProp : internalPageStatus;
   const setPageStatus = setInternalPageStatus;
@@ -323,12 +446,12 @@ export const AutofillPage: React.FC<AutofillPageProps> = ({
       if (res === 'failed') {
         return { label: '✕ Fill Failed', style: 'bg-rose-50 border-rose-200 text-rose-700 font-medium' };
       }
-      return { label: '— Not Present', style: 'bg-slate-50 border-slate-200 text-slate-500' };
+      return { label: '— Not present', style: 'bg-slate-50 border-slate-200 text-slate-500 font-normal' };
     }
 
     const isPresent = Boolean(pageStatus?.generalFields?.[fieldKey]);
     if (!isPresent) {
-      return { label: '— Not Present', style: 'bg-slate-50 border-slate-200 text-slate-400' };
+      return { label: '— Not present', style: 'bg-slate-50 border-slate-200 text-slate-400 font-normal' };
     }
 
     const hasDedicatedValue = Boolean(generalDetailsProp?.[fieldKey]?.trim());
@@ -357,13 +480,51 @@ export const AutofillPage: React.FC<AutofillPageProps> = ({
           </p>
         </div>
         <button
-          onClick={checkActivePage}
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            checkActivePage();
+          }}
           disabled={isCheckingPage}
           className="flex items-center space-x-1 px-2.5 py-1 text-xs rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
           title="Recheck active browser tab"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isCheckingPage ? 'animate-spin text-amber-600' : ''}`} />
           <span>{isCheckingPage ? 'Checking...' : 'Recheck'}</span>
+        </button>
+      </div>
+
+      {/* Mode Switcher: 1-Click Autofill vs Assisted Fill Mode */}
+      <div className="grid grid-cols-2 p-1 bg-slate-100 rounded-lg border border-slate-200 gap-1">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            setActiveFillMode('auto');
+          }}
+          className={`py-1.5 px-3 rounded-md font-semibold text-xs transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+            activeFillMode === 'auto'
+              ? 'bg-white text-amber-900 shadow-xs border border-amber-200'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Zap className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+          <span>1-Click Autofill</span>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            setActiveFillMode('assisted');
+          }}
+          className={`py-1.5 px-3 rounded-md font-semibold text-xs transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+            activeFillMode === 'assisted'
+              ? 'bg-white text-amber-900 shadow-xs border border-amber-200'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <ListChecks className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+          <span>Assisted Fill Mode</span>
         </button>
       </div>
 
@@ -507,41 +668,49 @@ export const AutofillPage: React.FC<AutofillPageProps> = ({
             </div>
           </div>
 
-          {/* 5-Field Breakdown Grid */}
-          <div className="pt-1 border-t border-slate-100 grid grid-cols-5 gap-1 text-[10px] text-center">
-            <div className={`p-1 rounded border ${pageStatus.fields?.name > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
-              <div>Name</div>
-              <div className="text-[9px]">{pageStatus.fields?.name > 0 ? `✓ (${pageStatus.fields.name})` : '✕'}</div>
+          {/* Pilgrim Details Header & 5-Field Breakdown Grid */}
+          <div className="pt-2 border-t border-slate-100 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-700">Pilgrim Details:</span>
+              <span className="text-[10px] text-slate-500">
+                {pageStatus.availableRows} slot{pageStatus.availableRows === 1 ? '' : 's'} detected
+              </span>
             </div>
-            <div className={`p-1 rounded border ${pageStatus.fields?.age > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
-              <div>Age</div>
-              <div className="text-[9px]">{pageStatus.fields?.age > 0 ? `✓ (${pageStatus.fields.age})` : '✕'}</div>
-            </div>
-            <div className={`p-1 rounded border ${pageStatus.fields?.gender > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
-              <div>Gender</div>
-              <div className="text-[9px]">{pageStatus.fields?.gender > 0 ? `✓ (${pageStatus.fields.gender})` : '✕'}</div>
-            </div>
-            <div className={`p-1 rounded border ${pageStatus.fields?.photoIdProof > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
-              <div>ID Proof</div>
-              <div className="text-[9px]">{pageStatus.fields?.photoIdProof > 0 ? `✓ (${pageStatus.fields.photoIdProof})` : '✕'}</div>
-            </div>
-            <div className={`p-1 rounded border ${pageStatus.fields?.photoIdNumber > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
-              <div>ID Num</div>
-              <div className="text-[9px]">{pageStatus.fields?.photoIdNumber > 0 ? `✓ (${pageStatus.fields.photoIdNumber})` : '✕'}</div>
+            <div className="grid grid-cols-5 gap-1 text-[10px] text-center">
+              <div className={`p-1 rounded border ${pageStatus.fields?.name > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                <div>Name</div>
+                <div className="text-[9px]">{pageStatus.fields?.name > 0 ? `✓ (${pageStatus.fields.name})` : '✕'}</div>
+              </div>
+              <div className={`p-1 rounded border ${pageStatus.fields?.age > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                <div>Age</div>
+                <div className="text-[9px]">{pageStatus.fields?.age > 0 ? `✓ (${pageStatus.fields.age})` : '✕'}</div>
+              </div>
+              <div className={`p-1 rounded border ${pageStatus.fields?.gender > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                <div>Gender</div>
+                <div className="text-[9px]">{pageStatus.fields?.gender > 0 ? `✓ (${pageStatus.fields.gender})` : '✕'}</div>
+              </div>
+              <div className={`p-1 rounded border ${pageStatus.fields?.photoIdProof > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                <div>ID Proof</div>
+                <div className="text-[9px]">{pageStatus.fields?.photoIdProof > 0 ? `✓ (${pageStatus.fields.photoIdProof})` : '✕'}</div>
+              </div>
+              <div className={`p-1 rounded border ${pageStatus.fields?.photoIdNumber > 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                <div>ID Num</div>
+                <div className="text-[9px]">{pageStatus.fields?.photoIdNumber > 0 ? `✓ (${pageStatus.fields.photoIdNumber})` : '✕'}</div>
+              </div>
             </div>
           </div>
 
-          {/* General Details (Booking-Level) Status */}
+          {/* General Details Header & Fields */}
           <div className="pt-2 border-t border-slate-100 space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-slate-700">General Details (Booking):</span>
+              <span className="font-semibold text-slate-700">General Details:</span>
               {pageStatus.hasGeneralDetails ? (
                 <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] rounded font-medium">
                   Detected on Seva
                 </span>
               ) : (
                 <span className="px-1.5 py-0.5 bg-slate-100 text-slate-500 text-[10px] rounded font-normal">
-                  Not present on this seva
+                  — Not present on this seva
                 </span>
               )}
             </div>
@@ -573,73 +742,509 @@ export const AutofillPage: React.FC<AutofillPageProps> = ({
         </div>
       )}
 
-      {/* Selected Pilgrims Sequence */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-1.5">
-            <Users className="w-3.5 h-3.5 text-amber-700" />
-            <span className="font-semibold text-slate-800 text-xs">
-              Selected Pilgrims for Booking ({selectedPilgrims.length})
-            </span>
-          </div>
-          {selectedPilgrims.length > 0 && (
-            <button
-              onClick={onClearSelection}
-              className="text-[11px] text-slate-500 hover:text-rose-600 transition-colors cursor-pointer"
-            >
-              Clear Selection
-            </button>
-          )}
-        </div>
-
-        {selectedPilgrims.length === 0 ? (
-          <div className="bg-white rounded-lg border border-dashed border-slate-300 p-6 text-center space-y-2">
-            <Users className="w-7 h-7 text-slate-300 mx-auto" />
-            <p className="font-semibold text-slate-700">No Pilgrims Selected</p>
-            <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
-              Select pilgrims from your saved profiles or choose a pre-configured group to prepare for autofill.
-            </p>
-            <button
-              onClick={onNavigateToPilgrims}
-              className="mt-2 inline-flex items-center space-x-1 px-3 py-1.5 bg-amber-600 text-white rounded-md font-medium hover:bg-amber-700 transition-colors cursor-pointer"
-            >
-              <span>Select Pilgrims</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
-            {selectedPilgrims.map((pilgrim, idx) => (
-              <div
-                key={pilgrim.id}
-                className="bg-white p-2.5 rounded-md border border-slate-200 flex items-center justify-between shadow-2xs hover:border-amber-300 transition-all"
+      {/* Selected Pilgrims Sequence: Assisted Mode vs 1-Click Mode */}
+      {activeFillMode === 'assisted' ? (
+        <div className="space-y-3">
+          {/* Assisted Mode Intro Banner */}
+          <div className="p-3 bg-amber-50/80 border border-amber-300 rounded-lg space-y-2 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-1.5 font-bold text-amber-950 text-xs">
+                <ClipboardCheck className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>Assisted Fill Mode (Official TTD Portal Safe)</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenQuickCopy}
+                disabled={!pageStatus?.isTTDDomain || isOpeningQuickCopy}
+                className="inline-flex items-center space-x-1 px-2.5 py-1 bg-emerald-600 text-white rounded text-[11px] font-bold hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-50"
               >
-                <div className="flex items-center space-x-2.5">
-                  <span className="w-5 h-5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px] flex items-center justify-center shrink-0">
-                    {idx + 1}
-                  </span>
-                  <div>
-                    <div className="font-semibold text-slate-900 text-xs">
-                      {pilgrim.fullName}
+                <span>Open Paste Assistant</span>
+                <ExternalLink className="w-3 h-3" />
+              </button>
+            </div>
+            <p className="text-[11px] text-amber-900 leading-relaxed">
+              When dynamic scripts or custom drop-downs restrict direct typing, copy each verified field value with one click or focus the field on the official page. <strong>No bypass, no auto-submit</strong> — you review and submit manually.
+            </p>
+          </div>
+
+          {/* Assisted Devotee Cards */}
+          {selectedPilgrims.length === 0 ? (
+            <div className="bg-white rounded-lg border border-dashed border-slate-300 p-6 text-center space-y-2">
+              <Users className="w-7 h-7 text-slate-300 mx-auto" />
+              <p className="font-semibold text-slate-700">No Pilgrims Selected</p>
+              <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
+                Select pilgrims from your saved profiles or choose a group to use Assisted Fill Mode.
+              </p>
+              <button
+                type="button"
+                onClick={onNavigateToPilgrims}
+                className="mt-2 inline-flex items-center space-x-1 px-3 py-1.5 bg-amber-600 text-white rounded-md font-medium hover:bg-amber-700 transition-colors cursor-pointer"
+              >
+                <span>Select Pilgrims</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {selectedPilgrims.map((pilgrim, idx) => {
+                const nameKey = `${pilgrim.id}_name`;
+                const ageKey = `${pilgrim.id}_age`;
+                const genderKey = `${pilgrim.id}_gender`;
+                const proofKey = `${pilgrim.id}_proof`;
+                const idNumKey = `${pilgrim.id}_idnum`;
+
+                const completedCount = [nameKey, ageKey, genderKey, proofKey, idNumKey].filter(
+                  (k) => copiedFields[k]
+                ).length;
+
+                return (
+                  <div
+                    key={pilgrim.id}
+                    className="bg-white rounded-lg border border-slate-200 overflow-hidden shadow-2xs transition-all hover:border-amber-300"
+                  >
+                    {/* Devotee Header */}
+                    <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 flex items-center justify-between">
+                      <div className="flex items-center space-x-2">
+                        <span className="w-5 h-5 rounded-full bg-amber-600 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                          {idx + 1}
+                        </span>
+                        <span className="font-bold text-slate-900 text-xs">{pilgrim.fullName}</span>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <span className="text-[10px] text-slate-500 font-medium">
+                          {completedCount}/5 entered
+                        </span>
+                        <div className="w-12 h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 transition-all duration-300"
+                            style={{ width: `${(completedCount / 5) * 100}%` }}
+                          />
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-[10px] text-slate-500 space-x-1.5">
-                      <span className="capitalize">{pilgrim.gender}</span>
-                      <span>•</span>
-                      <span>Age {pilgrim.age}</span>
-                      <span>•</span>
-                      <span>{formatIdType(pilgrim.idType)}:</span>
-                      <span className="font-mono">{maskIdNumber(pilgrim.idType, pilgrim.idNumber)}</span>
+
+                    {/* Field Rows */}
+                    <div className="p-3 space-y-2">
+                      {/* 1. Name */}
+                      <div className="flex items-center justify-between p-1.5 bg-slate-50/70 rounded border border-slate-200/80">
+                        <div className="space-y-0.5">
+                          <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
+                            Name
+                          </div>
+                          <div className="font-medium text-slate-900 text-xs">{pilgrim.fullName}</div>
+                        </div>
+                        <div className="flex items-center space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              handleFocusField(nameKey, idx, 'Name');
+                            }}
+                            className="px-2 py-1 bg-white border border-slate-200 hover:border-slate-300 rounded text-[11px] text-slate-700 flex items-center space-x-1 transition-colors cursor-pointer"
+                            title="Scroll to and focus this field on TTD page"
+                          >
+                            <Focus className="w-3 h-3 text-slate-500" />
+                            <span>{focusingKey === nameKey ? 'Focused' : 'Focus'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              handleCopyValue(nameKey, pilgrim.fullName);
+                            }}
+                            className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center space-x-1 transition-colors cursor-pointer ${
+                              copiedFields[nameKey]
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : 'bg-amber-600 hover:bg-amber-700 text-white'
+                            }`}
+                          >
+                            {justCopiedKey === nameKey ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>Copied!</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>{copiedFields[nameKey] ? 'Copied' : 'Copy'}</span>
+                              </>
+                            )}
+                          </button>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(copiedFields[nameKey])}
+                            onChange={() => toggleFieldCompletion(nameKey)}
+                            title="Mark as entered"
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-amber-600 cursor-pointer ml-1"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 2. Age */}
+                      {(() => {
+                        const cleanAge = String(pilgrim.age ?? '').trim().replace(/\D/g, '');
+                        const parsedAge = parseInt(cleanAge, 10);
+                        const isAgeValid = !isNaN(parsedAge) && parsedAge >= 1 && parsedAge <= 120;
+                        const ageToCopy = isAgeValid ? String(parsedAge) : cleanAge;
+
+                        return (
+                          <div className="flex items-center justify-between p-1.5 bg-slate-50/70 rounded border border-slate-200/80">
+                            <div className="space-y-0.5">
+                              <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
+                                Age
+                              </div>
+                              <div className="font-medium text-slate-900 text-xs">
+                                {isAgeValid ? `${parsedAge} years` : 'Invalid Age'}
+                              </div>
+                            </div>
+                            <div className="flex items-center space-x-1.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  handleFocusField(ageKey, idx, 'Age');
+                                }}
+                                className="px-2 py-1 bg-white border border-slate-200 hover:border-slate-300 rounded text-[11px] text-slate-700 flex items-center space-x-1 transition-colors cursor-pointer"
+                                title="Scroll to and focus this field on TTD page"
+                              >
+                                <Focus className="w-3 h-3 text-slate-500" />
+                                <span>{focusingKey === ageKey ? 'Focused' : 'Focus'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!isAgeValid}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  if (isAgeValid) {
+                                    handleCopyValue(ageKey, ageToCopy);
+                                  }
+                                }}
+                                className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center space-x-1 transition-colors cursor-pointer ${
+                                  !isAgeValid
+                                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                    : copiedFields[ageKey]
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                    : 'bg-amber-600 hover:bg-amber-700 text-white'
+                                }`}
+                              >
+                                {justCopiedKey === ageKey ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>Age copied!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>{copiedFields[ageKey] ? 'Age copied' : 'Copy'}</span>
+                                  </>
+                                )}
+                              </button>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(copiedFields[ageKey])}
+                                onChange={() => toggleFieldCompletion(ageKey)}
+                                title="Mark as entered"
+                                className="w-3.5 h-3.5 rounded border-slate-300 text-amber-600 cursor-pointer ml-1"
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* 3. Gender */}
+                      <div className="flex items-center justify-between p-1.5 bg-slate-50/70 rounded border border-slate-200/80">
+                        <div className="space-y-0.5">
+                          <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
+                            Gender (Dropdown)
+                          </div>
+                          <div className="font-semibold text-amber-900 text-xs capitalize flex items-center space-x-1.5">
+                            <span className="px-1.5 py-0.5 bg-amber-100 rounded border border-amber-200">
+                              {pilgrim.gender}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              handleFocusField(genderKey, idx, 'Gender');
+                            }}
+                            className="px-2 py-1 bg-white border border-slate-200 hover:border-slate-300 rounded text-[11px] text-slate-700 flex items-center space-x-1 transition-colors cursor-pointer"
+                            title="Focus Gender dropdown on TTD page"
+                          >
+                            <Focus className="w-3 h-3 text-slate-500" />
+                            <span>{focusingKey === genderKey ? 'Focused' : 'Focus'}</span>
+                          </button>
+                          <span className="text-[10px] text-slate-500 italic">Select on page</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(copiedFields[genderKey])}
+                            onChange={() => toggleFieldCompletion(genderKey)}
+                            title="Mark as selected"
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-amber-600 cursor-pointer ml-1"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 4. Photo ID Proof */}
+                      <div className="flex items-center justify-between p-1.5 bg-slate-50/70 rounded border border-slate-200/80">
+                        <div className="space-y-0.5">
+                          <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
+                            Photo ID Proof (Dropdown)
+                          </div>
+                          <div className="font-semibold text-amber-900 text-xs flex items-center space-x-1.5">
+                            <span className="px-1.5 py-0.5 bg-amber-100 rounded border border-amber-200">
+                              {formatIdType(pilgrim.idType)}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              handleFocusField(proofKey, idx, 'Photo ID Proof');
+                            }}
+                            className="px-2 py-1 bg-white border border-slate-200 hover:border-slate-300 rounded text-[11px] text-slate-700 flex items-center space-x-1 transition-colors cursor-pointer"
+                            title="Focus Photo ID Proof dropdown on TTD page"
+                          >
+                            <Focus className="w-3 h-3 text-slate-500" />
+                            <span>{focusingKey === proofKey ? 'Focused' : 'Focus'}</span>
+                          </button>
+                          <span className="text-[10px] text-slate-500 italic">Select to open ID field</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(copiedFields[proofKey])}
+                            onChange={() => toggleFieldCompletion(proofKey)}
+                            title="Mark as selected"
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-amber-600 cursor-pointer ml-1"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 5. Photo ID Number */}
+                      {(() => {
+                        const isAadhaar = (pilgrim.idType || '').toLowerCase() === 'aadhaar';
+                        const cleanDigits = (pilgrim.idNumber || '').replace(/\D/g, '');
+                        const isAadhaarComplete = isAadhaar ? cleanDigits.length === 12 : true;
+                        const idToCopy = isAadhaar ? cleanDigits.slice(0, 12) : (pilgrim.idNumber || '').trim();
+
+                        return (
+                          <div className="flex items-center justify-between p-1.5 bg-slate-50/70 rounded border border-slate-200/80">
+                            <div className="space-y-0.5">
+                              <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
+                                {isAadhaar ? '12-Digit Aadhaar Number' : 'Photo ID Number'}
+                              </div>
+                              <div className="font-mono font-medium text-slate-900 text-xs">
+                                {maskIdNumber(pilgrim.idType, pilgrim.idNumber)}
+                              </div>
+                            </div>
+                            <div className="flex items-center space-x-1.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  handleFocusField(idNumKey, idx, 'Photo ID Number');
+                                }}
+                                className="px-2 py-1 bg-white border border-slate-200 hover:border-slate-300 rounded text-[11px] text-slate-700 flex items-center space-x-1 transition-colors cursor-pointer"
+                                title="Scroll to and focus ID Number field on TTD page"
+                              >
+                                <Focus className="w-3 h-3 text-slate-500" />
+                                <span>{focusingKey === idNumKey ? 'Focused' : 'Focus'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isAadhaar && !isAadhaarComplete}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  if (!isAadhaar || isAadhaarComplete) {
+                                    handleCopyValue(idNumKey, idToCopy);
+                                  }
+                                }}
+                                className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center space-x-1 transition-colors cursor-pointer ${
+                                  isAadhaar && !isAadhaarComplete
+                                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                    : copiedFields[idNumKey]
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                    : 'bg-amber-600 hover:bg-amber-700 text-white'
+                                }`}
+                              >
+                                {justCopiedKey === idNumKey ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>{isAadhaar ? '12-digit Aadhaar copied!' : 'ID copied!'}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>{copiedFields[idNumKey] ? 'Copied' : isAadhaar ? 'Copy 12 Digits' : 'Copy'}</span>
+                                  </>
+                                )}
+                              </button>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(copiedFields[idNumKey])}
+                                onChange={() => toggleFieldCompletion(idNumKey)}
+                                title="Mark as entered"
+                                className="w-3.5 h-3.5 rounded border-slate-300 text-amber-600 cursor-pointer ml-1"
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
-                </div>
-                <div className="text-[10px] px-2 py-0.5 bg-slate-100 text-slate-600 rounded font-medium">
-                  Row {idx + 1}
-                </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Assisted General Details Section */}
+          {pageStatus?.hasGeneralDetails && (
+            <div className="bg-white rounded-lg border border-slate-200 p-3 space-y-2 shadow-2xs">
+              <div className="font-bold text-slate-900 text-xs flex items-center justify-between border-b pb-1.5">
+                <span>General Details (Assisted Copy)</span>
+                <span className="text-[10px] text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded font-medium">
+                  Seva Specific
+                </span>
               </div>
-            ))}
+              <div className="space-y-1.5">
+                {(['email', 'city', 'state', 'country', 'pincode'] as const).map((key) => {
+                  const val =
+                    generalDetailsProp?.[key] ||
+                    (selectedPilgrims[0] && selectedPilgrims[0][key]) ||
+                    '';
+                  const fieldKey = `gen_${key}`;
+                  const title =
+                    key === 'email'
+                      ? 'Email'
+                      : key === 'city'
+                      ? 'City'
+                      : key === 'state'
+                      ? 'State'
+                      : key === 'country'
+                      ? 'Country'
+                      : 'Pincode';
+
+                  return (
+                    <div
+                      key={key}
+                      className="flex items-center justify-between p-1.5 bg-slate-50 rounded border border-slate-200/80"
+                    >
+                      <div>
+                        <div className="text-[10px] font-semibold text-slate-500 uppercase">{title}</div>
+                        <div className="text-xs text-slate-800 font-medium">
+                          {val || <span className="text-slate-400 italic">Not set</span>}
+                        </div>
+                      </div>
+                      {val && (
+                        <div className="flex items-center space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              handleCopyValue(fieldKey, val);
+                            }}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold flex items-center space-x-1 transition-colors cursor-pointer ${
+                              copiedFields[fieldKey]
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : 'bg-slate-200 hover:bg-slate-300 text-slate-800'
+                            }`}
+                          >
+                            <Copy className="w-2.5 h-2.5" />
+                            <span>{copiedFields[fieldKey] ? 'Copied' : 'Copy'}</span>
+                          </button>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(copiedFields[fieldKey])}
+                            onChange={() => toggleFieldCompletion(fieldKey)}
+                            title="Mark as entered"
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-amber-600 cursor-pointer"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Standard 1-Click Sequence View */
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-1.5">
+              <Users className="w-3.5 h-3.5 text-amber-700" />
+              <span className="font-semibold text-slate-800 text-xs">
+                Selected Pilgrims for Booking ({selectedPilgrims.length})
+              </span>
+            </div>
+            {selectedPilgrims.length > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onClearSelection();
+                }}
+                className="text-[11px] text-slate-500 hover:text-rose-600 transition-colors cursor-pointer"
+              >
+                Clear Selection
+              </button>
+            )}
           </div>
-        )}
-      </div>
+
+          {selectedPilgrims.length === 0 ? (
+            <div className="bg-white rounded-lg border border-dashed border-slate-300 p-6 text-center space-y-2">
+              <Users className="w-7 h-7 text-slate-300 mx-auto" />
+              <p className="font-semibold text-slate-700">No Pilgrims Selected</p>
+              <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
+                Select pilgrims from your saved profiles or choose a pre-configured group to prepare for autofill.
+              </p>
+              <button
+                type="button"
+                onClick={onNavigateToPilgrims}
+                className="mt-2 inline-flex items-center space-x-1 px-3 py-1.5 bg-amber-600 text-white rounded-md font-medium hover:bg-amber-700 transition-colors cursor-pointer"
+              >
+                <span>Select Pilgrims</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+              {selectedPilgrims.map((pilgrim, idx) => (
+                <div
+                  key={pilgrim.id}
+                  className="bg-white p-2.5 rounded-md border border-slate-200 flex items-center justify-between shadow-2xs hover:border-amber-300 transition-all"
+                >
+                  <div className="flex items-center space-x-2.5">
+                    <span className="w-5 h-5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px] flex items-center justify-center shrink-0">
+                      {idx + 1}
+                    </span>
+                    <div>
+                      <div className="font-semibold text-slate-900 text-xs">
+                        {pilgrim.fullName}
+                      </div>
+                      <div className="text-[10px] text-slate-500 space-x-1.5">
+                        <span className="capitalize">{pilgrim.gender}</span>
+                        <span>•</span>
+                        <span>Age {pilgrim.age}</span>
+                        <span>•</span>
+                        <span>{formatIdType(pilgrim.idType)}:</span>
+                        <span className="font-mono">{maskIdNumber(pilgrim.idType, pilgrim.idNumber)}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-[10px] px-2 py-0.5 bg-slate-100 text-slate-600 rounded font-medium">
+                    Row {idx + 1}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Row Comparison Alert (if available rows detected) */}
       {pageStatus && pageStatus.availableRows > 0 && (
@@ -712,10 +1317,48 @@ export const AutofillPage: React.FC<AutofillPageProps> = ({
         </div>
       )}
 
-      {/* Fill Details Primary Action */}
+      {/* Primary Action Controls */}
       <div className="pt-1 space-y-2">
+        {/* Quick Copy Floating Panel Action (Recommended Fast-Assist) */}
         <button
-          onClick={handleFillDetails}
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            handleOpenQuickCopy();
+          }}
+          disabled={selectedPilgrims.length === 0 || !pageStatus?.isTTDDomain || isOpeningQuickCopy}
+          className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 disabled:bg-slate-300 text-white rounded-lg font-bold text-xs shadow-xs flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:cursor-not-allowed"
+        >
+          {isOpeningQuickCopy ? (
+            <>
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span>Launching on TTD Page...</span>
+            </>
+          ) : (
+            <>
+              <ClipboardCheck className="w-4 h-4" />
+              <span>
+                Open Quick Copy on Page ({selectedPilgrims.length} Devotee{selectedPilgrims.length === 1 ? '' : 's'})
+              </span>
+              <ExternalLink className="w-3 h-3 ml-1 opacity-80" />
+            </>
+          )}
+        </button>
+
+        {quickCopyStatus && (
+          <div className="p-2 rounded bg-emerald-50 border border-emerald-300 text-emerald-900 flex items-center space-x-2 text-xs font-semibold animate-fadeIn">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{quickCopyStatus}</span>
+          </div>
+        )}
+
+        {/* 1-Click Programmatic Autofill Button */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            handleFillDetails();
+          }}
           disabled={
             selectedPilgrims.length === 0 ||
             isFilling ||
@@ -724,7 +1367,7 @@ export const AutofillPage: React.FC<AutofillPageProps> = ({
             isCountMismatched ||
             hasMissingPilgrims
           }
-          className="w-full py-2.5 px-4 bg-amber-600 hover:bg-amber-700 active:bg-amber-800 disabled:bg-slate-300 text-white rounded-lg font-semibold text-xs shadow-xs flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:cursor-not-allowed"
+          className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 active:bg-amber-800 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-lg font-semibold text-xs shadow-xs flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:cursor-not-allowed"
         >
           {isFilling ? (
             <>
@@ -736,8 +1379,8 @@ export const AutofillPage: React.FC<AutofillPageProps> = ({
               <Zap className="w-4 h-4" />
               <span>
                 {selectedGroup
-                  ? `Fill ${selectedGroup.name} Details (${selectedPilgrims.length} Devotee${selectedPilgrims.length === 1 ? '' : 's'})`
-                  : `Fill Details (${selectedPilgrims.length} Devotee${selectedPilgrims.length === 1 ? '' : 's'})`}
+                  ? `Attempt 1-Click Fill (${selectedPilgrims.length} Devotee${selectedPilgrims.length === 1 ? '' : 's'})`
+                  : `Attempt 1-Click Fill (${selectedPilgrims.length} Devotee${selectedPilgrims.length === 1 ? '' : 's'})`}
               </span>
             </>
           )}

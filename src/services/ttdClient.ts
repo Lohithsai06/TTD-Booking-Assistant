@@ -275,3 +275,111 @@ export async function executeTTDAutofill(
     };
   }
 }
+
+/**
+ * Safely focuses a specific field on the active TTD tab.
+ * Does not enter synthetic text or modify values.
+ */
+export async function focusTTDField(
+  rowIndex: number,
+  fieldName: string
+): Promise<{ success: boolean; field: string; rowIndex: number; error?: string }> {
+  if (typeof chrome === 'undefined' || !chrome.tabs) {
+    return { success: false, field: fieldName, rowIndex, error: 'Dev mode: Chrome tabs unavailable' };
+  }
+
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!activeTab || !activeTab.id) {
+      return { success: false, field: fieldName, rowIndex, error: 'No active tab found' };
+    }
+
+    const scriptReady = await ensureContentScript(activeTab.id);
+    if (!scriptReady) {
+      return { success: false, field: fieldName, rowIndex, error: 'Content script not initialized' };
+    }
+
+    return new Promise((resolve) => {
+      chrome.tabs.sendMessage(
+        activeTab.id!,
+        {
+          action: TTD_ACTIONS.FOCUS_TTD_FIELD,
+          rowIndex,
+          fieldName,
+        },
+        (response) => {
+          if (chrome.runtime.lastError || !response) {
+            resolve({ success: false, field: fieldName, rowIndex, error: chrome.runtime.lastError?.message || 'Timeout' });
+          } else {
+            resolve(response);
+          }
+        }
+      );
+    });
+  } catch (err) {
+    return { success: false, field: fieldName, rowIndex, error: String(err) };
+  }
+}
+
+/**
+ * Injects or updates the floating Quick Copy / Paste Assist panel directly on the active TTD tab.
+ */
+export async function openQuickCopyOnTTD(
+  pilgrims: Pilgrim[],
+  groupName?: string,
+  generalDetails?: BookingGeneralDetails
+): Promise<{ success: boolean; mounted?: boolean; count?: number; error?: string }> {
+  if (typeof chrome === 'undefined' || !chrome.tabs) {
+    return { success: false, error: 'Dev mode: Chrome tabs unavailable' };
+  }
+
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!activeTab || !activeTab.id) {
+      return { success: false, error: 'No active tab found' };
+    }
+
+    const scriptReady = await ensureContentScript(activeTab.id);
+    if (!scriptReady) {
+      return { success: false, error: 'Content script not initialized. Please refresh the TTD tab.' };
+    }
+
+    let resolvedGeneralDetails = generalDetails;
+    if (!resolvedGeneralDetails) {
+      try {
+        resolvedGeneralDetails = await storageService.getGeneralDetails();
+      } catch {
+        // ignore
+      }
+    }
+
+    return new Promise((resolve) => {
+      chrome.tabs.sendMessage(
+        activeTab.id!,
+        {
+          action: TTD_ACTIONS.OPEN_QUICK_COPY,
+          pilgrims,
+          groupName,
+          generalDetails: resolvedGeneralDetails,
+        },
+        (response) => {
+          if (chrome.runtime.lastError || !response) {
+            resolve({
+              success: false,
+              error: chrome.runtime.lastError?.message || 'Could not communicate with TTD tab.',
+            });
+          } else {
+            resolve({
+              success: true,
+              mounted: response.mounted,
+              count: response.count,
+            });
+          }
+        }
+      );
+    });
+  } catch (err) {
+    return { success: false, error: String(err) };
+  }
+}
+

@@ -76,7 +76,7 @@ export function validatePilgrimForm(data: PilgrimFormData): {
  * Formats ID type into human-friendly label matching official TTD forms.
  */
 export function formatIdType(idType: string): string {
-  switch (idType) {
+  switch ((idType || '').toLowerCase()) {
     case 'aadhaar':
       return 'Aadhaar Card';
     case 'passport':
@@ -103,7 +103,7 @@ export function formatIdType(idType: string): string {
 export function maskIdNumber(idType: string, idNumber: string): string {
   if (!idNumber) return '••••';
 
-  if (idType === 'aadhaar') {
+  if ((idType || '').toLowerCase() === 'aadhaar') {
     const raw = normalizeAadhaarNumber(idNumber);
     if (raw.length >= 12) {
       const last4 = raw.slice(-4);

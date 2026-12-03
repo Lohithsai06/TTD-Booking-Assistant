@@ -479,7 +479,11 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
                     <div className="pt-2 border-t border-slate-100 space-y-2">
                       {/* Primary Direct Autofill Button (Only for Active Group) */}
                       <button
-                        onClick={() => onAddGroupToTTD(group.id)}
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onAddGroupToTTD(group.id);
+                        }}
                         disabled={!canFill}
                         className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 active:bg-amber-800 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-lg font-semibold text-xs shadow-xs flex items-center justify-center space-x-1.5 transition-all cursor-pointer disabled:cursor-not-allowed"
                       >
